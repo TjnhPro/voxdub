@@ -89,11 +89,11 @@ def _try_load_cuda_dlls(dll_dir: str) -> bool:
 
 
 def _load_whisper_model(whisper_model, model_arg: str, download_root: str | None,
-                        runtime: dict):
+                        runtime: dict, allow_cuda: bool = True):
     """Load CUDA when its own CTranslate2 runtime can do so, else CPU."""
     cuda_model = _resolve_model(model_arg, cuda_ok=True)
     cuda_errors = []
-    if runtime["cuda_devices"] > 0:
+    if allow_cuda and runtime["cuda_devices"] > 0:
         for compute in _CUDA_COMPUTE_TYPES:
             try:
                 model = whisper_model(cuda_model, device="cuda",
@@ -108,6 +108,8 @@ def _load_whisper_model(whisper_model, model_arg: str, download_root: str | None
                 message = f"CUDA {compute} failed: {e}"
                 cuda_errors.append(message)
                 print(message, file=sys.stderr, flush=True)
+    elif not allow_cuda:
+        runtime["fallback_reason"] = "CUDA disabled by request"
     elif not runtime["fallback_reason"]:
         runtime["fallback_reason"] = "CUDA unavailable: CTranslate2 reports 0 devices"
 
@@ -139,6 +141,8 @@ def main() -> None:
                         help="Thư mục cache model; rỗng = HuggingFace default")
     parser.add_argument("--cuda-dll-dir", default="",
                         help="Thư mục torch/lib chứa cublas64_*.dll (Windows)")
+    parser.add_argument("--device", choices=("auto", "cpu"), default="auto",
+                        help="auto thử CUDA rồi fallback CPU; cpu chỉ dùng CPU")
     args = parser.parse_args()
 
     # An optional DLL directory may help a Windows installation, but CTranslate2
@@ -157,7 +161,7 @@ def main() -> None:
 
     try:
         model = _load_whisper_model(WhisperModel, args.model, download_root,
-                                    runtime)
+                                    runtime, allow_cuda=args.device != "cpu")
     except Exception as e:
         _die(proto_out, f"Không nạp được model Whisper '{runtime['model'] or args.model}': {e}")
 

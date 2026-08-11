@@ -71,6 +71,20 @@ def test_all_cuda_failures_use_cpu_and_keep_explicit_model():
     assert "CUDA float16/int8_float16/int8 failed" in runtime["fallback_reason"]
 
 
+def test_forced_cpu_skips_cuda_and_keeps_auto_at_medium():
+    calls = []
+
+    def fake_model(model, *, device, compute_type, download_root):
+        calls.append((model, device, compute_type))
+        return object()
+
+    runtime = _runtime()
+    worker._load_whisper_model(fake_model, "auto", None, runtime, allow_cuda=False)
+
+    assert calls == [("medium", "cpu", "int8")]
+    assert runtime["fallback_reason"] == "CUDA disabled by request"
+
+
 def test_ready_runtime_protocol_contains_diagnostics():
     runtime = _runtime()
     runtime.update(model="large-v3", device="cuda", compute_type="float16")

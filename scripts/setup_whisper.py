@@ -10,7 +10,7 @@ Các bước đều resume-safe — chạy lại sẽ bỏ qua phần đã xong:
   1. Tạo virtualenv .venv-whisper (Python hiện tại)
   2. pip install faster-whisper<2.0
   3. Tải model Whisper về models/whisper/ (smoke test kéo về lần đầu)
-  4. Smoke test: nhận dạng 1 file 2 giây → installed_ok.json
+  4. CPU smoke test bắt buộc; CUDA smoke test ghi nhận capability riêng
 """
 import json
 import os
@@ -66,6 +66,57 @@ def step_install() -> None:
                     _WHISPER_SPEC], check=True)
 
 
+def _run_smoke(smoke_wav: str, force_cpu: bool) -> dict:
+    """Run one valid JSON-line worker request and return its ready metadata."""
+    cmd = [
+        VENV_PY, WORKER,
+        "--audio", smoke_wav,
+        "--model", "medium",
+        "--language", "zh",
+        "--model-dir", MODEL_DIR,
+    ]
+    if force_cpu:
+        cmd += ["--device", "cpu"]
+    proc = subprocess.run(
+        cmd,
+        input=json.dumps({"audio": smoke_wav, "language": "zh", "beam_size": 1}) + "\n",
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+    )
+    messages = []
+    for line in (proc.stdout or "").splitlines():
+        try:
+            messages.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    ready = next((message for message in messages if message.get("ready")), None)
+    done = any(message.get("done") for message in messages)
+    if proc.returncode != 0 or ready is None or not done:
+        raise RuntimeError(
+            f"exit {proc.returncode}:\n{proc.stdout[-500:]}\n{proc.stderr[-300:]}")
+    return ready
+
+
+def _marker(cpu: dict, cuda: dict | None) -> dict:
+    cuda_devices = int((cuda or cpu).get("cuda_devices", 0) or 0)
+    cuda_loaded = bool(cuda and cuda.get("device") == "cuda")
+    return {
+        "ok": True,
+        "backend": "faster-whisper",
+        "ctranslate2": (cuda or cpu).get("ctranslate2", ""),
+        "cpu": {"ok": True, "compute_type": cpu.get("compute_type", "int8")},
+        "cuda": {
+            "available": cuda_devices > 0,
+            "device_count": cuda_devices,
+            "load_ok": cuda_loaded,
+            "compute_type": cuda.get("compute_type", "") if cuda_loaded else "",
+            "fallback_reason": cuda.get("fallback_reason", "") if cuda else "CUDA smoke failed",
+        },
+    }
+
+
 def step_smoke() -> None:
     if os.path.isfile(MARKER):
         log("smoke test đã đạt — bỏ qua")
@@ -84,38 +135,30 @@ def step_smoke() -> None:
         wf.setframerate(16000)
         wf.writeframes(b"\x00\x00" * 32000)
 
-    log("chạy smoke test (tải model lần đầu có thể mất vài phút) ...")
+    log("chạy CPU smoke test (tải model lần đầu có thể mất vài phút) ...")
     try:
-        proc = subprocess.run(
-            [VENV_PY, WORKER,
-             "--audio",     smoke_wav,
-             "--model",     "medium",      # model nhỏ cho smoke test nhanh
-             "--language",  "zh",
-             "--model-dir", MODEL_DIR],
-            input="",        # stdin rỗng — worker dùng arg --audio trực tiếp
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=600,
-        )
+        cpu = _run_smoke(smoke_wav, force_cpu=True)
+        log("CPU smoke test PASS")
+        cuda = None
+        try:
+            log("chạy CUDA capability smoke test ...")
+            cuda = _run_smoke(smoke_wav, force_cpu=False)
+            if cuda.get("device") == "cuda":
+                log(f"CUDA smoke test PASS ({cuda.get('compute_type', '')})")
+            else:
+                log("CUDA không dùng được; Whisper vẫn sẵn sàng trên CPU")
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            log(f"CUDA smoke test không đạt; giữ cài đặt CPU: {e}")
     finally:
         try:
             os.remove(smoke_wav)
         except OSError:
             pass
 
-    lines = [l.strip() for l in (proc.stdout or "").splitlines() if l.strip()]
-    ok = any('"done"' in l for l in lines)
-    if not ok:
-        raise SystemExit(
-            f"!! smoke test thất bại (exit {proc.returncode}):\n"
-            f"{proc.stdout[-500:]}\n{proc.stderr[-300:]}")
-
     with open(MARKER, "w", encoding="utf-8") as f:
-        json.dump({"ok": True, "model": "medium",
-                   "backend": "faster-whisper"}, f,
+        json.dump(_marker(cpu, cuda), f,
                   ensure_ascii=False, indent=2)
-    log("smoke test PASS")
+    log("smoke test PASS — CPU readiness và CUDA capability đã được ghi riêng")
 
 
 def main() -> None:
