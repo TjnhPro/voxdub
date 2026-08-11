@@ -17,8 +17,9 @@ def app_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-#: Venv được dò khi cần bản torch có CUDA (tách nhạc nền bằng card đồ họa,
-#: và các thư viện cuBLAS/cuDNN cho Whisper).
+#: Venv được dò khi cần Torch CUDA cho Demucs/tách nhạc nền. Whisper có
+#: runtime CTranslate2 riêng trong .venv-whisper và không lấy đây làm nguồn
+#: quyết định CUDA.
 GPU_VENVS = (".venv-gpu",)
 
 

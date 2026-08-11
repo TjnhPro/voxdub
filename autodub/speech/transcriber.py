@@ -44,13 +44,13 @@ def _log_whisper_worker_runtime(ready: dict, predicted_gpu: bool) -> None:
             "future runs may safely overlap Demucs for better throughput.")
 
 
-def _enable_cuda_dlls() -> bool:
-    """Cho faster-whisper nạp được cuBLAS/cuDNN trên Windows.
+def _try_load_torch_cuda_dlls() -> bool:
+    """Best-effort Torch CUDA DLL assist for the in-process dev fallback.
 
-    ctranslate2 cần cublas và cudnn, mà venv chính không mang theo — nhưng
-    bản torch trong venv CUDA thì có sẵn. Nạp trước từ đó là Whisper chạy
-    được trên card đồ họa mà không phải cài thêm gì. Trả về True khi các
-    tệp .dll dùng được (ngoài Windows thì coi như hệ thống đã có).
+    The canonical Whisper worker does not call this function: CTranslate2 in
+    .venv-whisper decides its CUDA capability independently. It remains only
+    for the unconfigured developer fallback (and alignment until it receives
+    its own runtime migration).
     """
     if os.name != "nt":
         return True
@@ -141,7 +141,7 @@ def _load_whisper_model(model_name: str, settings: Settings):
     """
     from faster_whisper import WhisperModel
 
-    if _enable_cuda_dlls():
+    if _try_load_torch_cuda_dlls():
         resolved = settings.resolved_whisper_model(cuda_available=True)
         # GPU_LOCK chỉ quanh lúc NẠP: đây là đoạn xin VRAM, cũng là chỗ chen
         # với Demucs thì OOM. Giữ lock suốt lượt nghe sẽ chặn Demucs hàng chục
@@ -286,14 +286,6 @@ def _transcribe_whisper_subprocess(
     Dùng cùng JSON-line protocol với asr_paraformer_worker nên kết quả
     có format Whisper-shaped giống hệt đường in-process.
     """
-    # Tìm thư mục torch/lib để worker có thể nạp cuBLAS trên Windows
-    cuda_dll_dir = ""
-    venv = gpu_venv_dir()
-    if venv and os.name == "nt":
-        _lib = os.path.join(venv, "Lib", "site-packages", "torch", "lib")
-        if os.path.isdir(_lib):
-            cuda_dll_dir = _lib
-
     cmd = [
         settings.whisper_venv_python_path(),
         _WHISPER_WORKER_SCRIPT,
@@ -303,9 +295,6 @@ def _transcribe_whisper_subprocess(
         "--beam-size", str(settings.whisper_beam_size),
         "--model-dir", settings.whisper_model_dir_path(),
     ]
-    if cuda_dll_dir:
-        cmd += ["--cuda-dll-dir", cuda_dll_dir]
-
     scheduler_predicted_gpu = asr_will_use_gpu(settings, language)
     logger.info("Khởi động Whisper worker (subprocess) ...")
     proc = subprocess.Popen(

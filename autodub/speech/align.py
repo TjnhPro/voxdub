@@ -49,8 +49,11 @@ def _load_align_model():
     from faster_whisper import WhisperModel
 
     from autodub.resources import GPU_LOCK, cpu_share
-    from autodub.speech.transcriber import _enable_cuda_dlls
-    if _enable_cuda_dlls():
+    # TODO(whisper-runtime): Alignment still runs in the main environment;
+    # keep its legacy Torch DLL assist separate from the ASR worker's
+    # .venv-whisper CTranslate2 ownership until alignment is migrated too.
+    from autodub.speech.transcriber import _try_load_torch_cuda_dlls
+    if _try_load_torch_cuda_dlls():
         with GPU_LOCK:
             # float16 là đường nhanh nhất của ctranslate2 trên GPU; int8 trên
             # CUDA phải giải lượng tử liên tục nên chậm hơn.
