@@ -15,6 +15,34 @@ logger = setup_logging("autodub.transcriber")
 _WHISPER_WORKER_SCRIPT = bundled_file("autodub", "speech", "asr_whisper_worker.py")
 
 
+def _log_whisper_worker_runtime(ready: dict, predicted_gpu: bool) -> None:
+    """Record the runtime the worker actually loaded, not our prediction."""
+    if "device" not in ready:
+        logger.info("Whisper worker is ready (legacy protocol without runtime metadata)")
+        return
+
+    logger.info(
+        "Whisper runtime: python=%s model=%s device=%s compute_type=%s "
+        "ctranslate2=%s cuda_devices=%s",
+        ready.get("python", ""), ready.get("model", ""),
+        ready.get("device", ""), ready.get("compute_type", ""),
+        ready.get("ctranslate2", ""), ready.get("cuda_devices", 0),
+    )
+    fallback_reason = ready.get("fallback_reason", "")
+    if fallback_reason:
+        logger.info("Whisper CUDA fallback: %s", fallback_reason)
+
+    actual_gpu = ready.get("device") == "cuda"
+    if actual_gpu and not predicted_gpu:
+        logger.warning(
+            "Whisper worker loaded CUDA although the scheduler predicted CPU; "
+            "Demucs may have overlapped unsafely.")
+    elif predicted_gpu and not actual_gpu:
+        logger.warning(
+            "Whisper worker used CPU although the scheduler predicted CUDA; "
+            "future runs may safely overlap Demucs for better throughput.")
+
+
 def _enable_cuda_dlls() -> bool:
     """Cho faster-whisper nạp được cuBLAS/cuDNN trên Windows.
 
@@ -239,6 +267,7 @@ def _transcribe_whisper_subprocess(
     if cuda_dll_dir:
         cmd += ["--cuda-dll-dir", cuda_dll_dir]
 
+    scheduler_predicted_gpu = asr_will_use_gpu(settings, language)
     logger.info("Khởi động Whisper worker (subprocess) ...")
     proc = subprocess.Popen(
         cmd,
@@ -277,6 +306,7 @@ def _transcribe_whisper_subprocess(
         raise RuntimeError(
             f"Whisper worker báo lỗi: {ready}\n" + "\n".join(stderr_tail))
 
+    _log_whisper_worker_runtime(ready, scheduler_predicted_gpu)
     logger.info("Whisper worker sẵn sàng — gửi request nhận dạng")
 
     # Gửi request

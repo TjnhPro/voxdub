@@ -1,6 +1,9 @@
 """Unit tests for the standalone faster-whisper worker runtime selector."""
 import importlib.util
 from pathlib import Path
+from unittest import mock
+
+from autodub.speech import transcriber
 
 
 _WORKER_PATH = (Path(__file__).parents[1] / "autodub" / "speech"
@@ -66,3 +69,26 @@ def test_all_cuda_failures_use_cpu_and_keep_explicit_model():
     assert runtime["device"] == "cpu"
     assert runtime["compute_type"] == "int8"
     assert "CUDA float16/int8_float16/int8 failed" in runtime["fallback_reason"]
+
+
+def test_ready_runtime_protocol_contains_diagnostics():
+    runtime = _runtime()
+    runtime.update(model="large-v3", device="cuda", compute_type="float16")
+    ready = {"ready": True, **runtime}
+
+    assert {"device", "compute_type", "model", "ctranslate2", "cuda_devices"} <= ready.keys()
+
+
+def test_parent_logs_actual_runtime_and_prediction_mismatch():
+    ready = {
+        "ready": True, "python": "worker-python", "model": "large-v3",
+        "device": "cuda", "compute_type": "float16", "ctranslate2": "4.8.1",
+        "cuda_devices": 1, "fallback_reason": "",
+    }
+    with mock.patch.object(transcriber.logger, "info") as info, \
+         mock.patch.object(transcriber.logger, "warning") as warning:
+        transcriber._log_whisper_worker_runtime(ready, predicted_gpu=False)
+
+    assert info.call_count == 1
+    assert warning.call_count == 1
+    assert "scheduler predicted CPU" in warning.call_args.args[0]
