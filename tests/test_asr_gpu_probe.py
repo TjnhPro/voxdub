@@ -1,5 +1,8 @@
-"""asr_will_use_gpu — quyết định có cho Demucs chạy song song với ASR."""
+"""ASR scheduler prediction is based on the Whisper worker's own venv."""
+import subprocess
 from unittest import mock
+
+import pytest
 
 from autodub.config import Settings
 from autodub.speech import transcriber
@@ -12,43 +15,62 @@ def _settings(**kw) -> Settings:
     return s
 
 
+@pytest.fixture(autouse=True)
+def _clear_whisper_probe_cache():
+    transcriber._WHISPER_CUDA_PROBE = None
+    yield
+    transcriber._WHISPER_CUDA_PROBE = None
+
+
+def _mock_probe(value: bool):
+    output = "1\n{'float16', 'int8_float16'}\n" if value else "0\nset()\n"
+    return mock.patch.object(
+        transcriber.subprocess, "run",
+        return_value=subprocess.CompletedProcess([], 0, stdout=output, stderr=""),
+    )
+
+
 def test_paraformer_zh_configured_means_cpu():
     s = _settings(asr_engine="paraformer")
-    with mock.patch.object(Settings, "paraformer_configured",
-                           return_value=True), \
-         mock.patch.object(transcriber, "_enable_cuda_dlls",
-                           return_value=True):
+    with mock.patch.object(Settings, "paraformer_configured", return_value=True):
         assert transcriber.asr_will_use_gpu(s, "zh") is False
 
 
 def test_paraformer_wrong_language_falls_back_to_whisper_probe():
     s = _settings(asr_engine="paraformer")
-    with mock.patch.object(Settings, "paraformer_configured",
-                           return_value=True), \
-         mock.patch.object(transcriber, "_enable_cuda_dlls",
-                           return_value=True):
-        # Tiếng Anh → Paraformer không nhận, Whisper GPU sẽ chạy
+    with mock.patch.object(Settings, "paraformer_configured", return_value=True), \
+         mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         _mock_probe(True):
         assert transcriber.asr_will_use_gpu(s, "en") is True
 
 
 def test_paraformer_not_installed_falls_back_to_whisper_probe():
     s = _settings(asr_engine="paraformer")
-    with mock.patch.object(Settings, "paraformer_configured",
-                           return_value=False), \
-         mock.patch.object(transcriber, "_enable_cuda_dlls",
-                           return_value=True):
+    with mock.patch.object(Settings, "paraformer_configured", return_value=False), \
+         mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         _mock_probe(True):
         assert transcriber.asr_will_use_gpu(s, "zh") is True
 
 
-def test_whisper_no_cuda_means_cpu():
+def test_whisper_probe_false_means_cpu():
     s = _settings(asr_engine="whisper")
-    with mock.patch.object(transcriber, "_enable_cuda_dlls",
-                           return_value=False):
+    with mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         _mock_probe(False):
         assert transcriber.asr_will_use_gpu(s, "zh") is False
 
 
-def test_whisper_with_cuda_means_gpu():
+def test_whisper_probe_true_means_gpu():
     s = _settings(asr_engine="whisper")
-    with mock.patch.object(transcriber, "_enable_cuda_dlls",
-                           return_value=True):
+    with mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         _mock_probe(True):
         assert transcriber.asr_will_use_gpu(s, "en") is True
+
+
+def test_whisper_probe_runs_once_per_process():
+    s = _settings(asr_engine="whisper")
+    with mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         _mock_probe(True) as run:
+        assert transcriber.whisper_cuda_available(s) is True
+        assert transcriber.whisper_cuda_available(s) is True
+
+    assert run.call_count == 1

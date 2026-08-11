@@ -13,6 +13,7 @@ from autodub.utils import bundled_file, gpu_venv_dir, save_json_atomic, setup_lo
 logger = setup_logging("autodub.transcriber")
 
 _WHISPER_WORKER_SCRIPT = bundled_file("autodub", "speech", "asr_whisper_worker.py")
+_WHISPER_CUDA_PROBE: bool | None = None
 
 
 def _log_whisper_worker_runtime(ready: dict, predicted_gpu: bool) -> None:
@@ -72,11 +73,50 @@ def _enable_cuda_dlls() -> bool:
         return False
 
 
+def whisper_cuda_available(settings: Settings) -> bool:
+    """Predict CUDA availability in the virtualenv that runs Whisper.
+
+    This is deliberately a conservative scheduler hint. The worker's model
+    load remains the final authority because CTranslate2 can see a GPU while a
+    particular model or compute type still fails to load.
+    """
+    global _WHISPER_CUDA_PROBE
+    if _WHISPER_CUDA_PROBE is not None:
+        return _WHISPER_CUDA_PROBE
+    if not settings.whisper_venv_configured():
+        _WHISPER_CUDA_PROBE = False
+        return False
+
+    try:
+        probe = subprocess.run(
+            [settings.whisper_venv_python_path(), "-c",
+             "import ctranslate2; "
+             "print(ctranslate2.get_cuda_device_count()); "
+             "print(ctranslate2.get_supported_compute_types('cuda'))"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        first_line = (probe.stdout or "").strip().splitlines()
+        _WHISPER_CUDA_PROBE = (
+            probe.returncode == 0 and bool(first_line)
+            and int(first_line[0].strip()) > 0)
+        logger.info("Whisper CUDA probe in .venv-whisper: %s", _WHISPER_CUDA_PROBE)
+    except Exception as e:
+        _WHISPER_CUDA_PROBE = False
+        logger.warning("Whisper CUDA probe failed; scheduling ASR as CPU (%s)", e)
+    return _WHISPER_CUDA_PROBE
+
+
 def asr_will_use_gpu(settings: Settings, language: str) -> bool:
     """Bước ASR sắp tới có tranh card đồ họa với Demucs không?
 
     Trả về False khi ASR chắc chắn chạy CPU: Paraformer (ONNX/CPU trong
-    .venv-asr) cho tiếng Trung, hoặc Whisper mà không nạp được cuBLAS/cuDNN.
+    .venv-asr) cho tiếng Trung, hoặc Whisper whose own .venv-whisper probe
+    does not find CUDA.
     Pipeline dùng câu trả lời này để quyết định có cho Demucs (GPU) chạy
     song song với ASR hay không — sai về phía True là an toàn (chỉ mất cơ
     hội song song, không bao giờ làm hai việc giành nhau GPU).
@@ -85,7 +125,7 @@ def asr_will_use_gpu(settings: Settings, language: str) -> bool:
             and (language or "").lower().startswith("zh")
             and settings.paraformer_configured()):
         return False
-    return _enable_cuda_dlls()
+    return whisper_cuda_available(settings)
 
 
 def _load_whisper_model(model_name: str, settings: Settings):

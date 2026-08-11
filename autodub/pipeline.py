@@ -377,7 +377,8 @@ class DubPipeline:
         if segments is None:
             # Demucs và ASR chỉ được chạy song song khi KHÔNG giành nhau
             # tài nguyên: Demucs trong tiến trình con GPU còn ASR chắc chắn
-            # chạy CPU (Paraformer, hoặc Whisper không nạp được CUDA).
+            # chạy CPU (Paraformer, hoặc probe CTranslate2 trong .venv-whisper
+            # không thấy CUDA). Model worker load vẫn là nguồn sự thật cuối.
             # Còn lại giữ rào chắn cũ — hai việc nặng chen nhau trên cùng
             # GPU (hoặc cùng 4 nhân CPU) chậm hơn chạy lần lượt.
             from autodub.media.vocal_separator import gpu_venv_python
