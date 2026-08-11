@@ -73,6 +73,48 @@ def _try_load_torch_cuda_dlls() -> bool:
         return False
 
 
+def whisper_runtime_probe(settings: Settings) -> dict:
+    """Read live CTranslate2 capability from the Whisper worker environment."""
+    if not settings.whisper_venv_configured():
+        return {
+            "configured": False, "ok": False, "ctranslate2": "",
+            "cuda_devices": 0, "cuda_compute": [],
+            "error": "Whisper chưa được cài hoặc chưa hoàn tất smoke test.",
+        }
+
+    try:
+        probe = subprocess.run(
+            [settings.whisper_venv_python_path(), "-c",
+             "import ctranslate2, json; print(json.dumps({"
+             "'ctranslate2': ctranslate2.__version__, "
+             "'cuda_devices': ctranslate2.get_cuda_device_count(), "
+             "'cuda_compute': sorted(ctranslate2.get_supported_compute_types('cuda'))"
+             "}))"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if probe.returncode != 0:
+            raise RuntimeError((probe.stderr or "").strip() or
+                               f"process exited {probe.returncode}")
+        payload = json.loads((probe.stdout or "").strip().splitlines()[-1])
+        return {
+            "configured": True, "ok": True,
+            "ctranslate2": str(payload.get("ctranslate2", "")),
+            "cuda_devices": int(payload.get("cuda_devices", 0)),
+            "cuda_compute": list(payload.get("cuda_compute", [])),
+            "error": "",
+        }
+    except Exception as e:
+        return {
+            "configured": True, "ok": False, "ctranslate2": "",
+            "cuda_devices": 0, "cuda_compute": [], "error": str(e),
+        }
+
+
 def whisper_cuda_available(settings: Settings) -> bool:
     """Predict CUDA availability in the virtualenv that runs Whisper.
 
@@ -83,31 +125,14 @@ def whisper_cuda_available(settings: Settings) -> bool:
     global _WHISPER_CUDA_PROBE
     if _WHISPER_CUDA_PROBE is not None:
         return _WHISPER_CUDA_PROBE
-    if not settings.whisper_venv_configured():
-        _WHISPER_CUDA_PROBE = False
-        return False
-
-    try:
-        probe = subprocess.run(
-            [settings.whisper_venv_python_path(), "-c",
-             "import ctranslate2; "
-             "print(ctranslate2.get_cuda_device_count()); "
-             "print(ctranslate2.get_supported_compute_types('cuda'))"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        first_line = (probe.stdout or "").strip().splitlines()
-        _WHISPER_CUDA_PROBE = (
-            probe.returncode == 0 and bool(first_line)
-            and int(first_line[0].strip()) > 0)
-        logger.info("Whisper CUDA probe in .venv-whisper: %s", _WHISPER_CUDA_PROBE)
-    except Exception as e:
-        _WHISPER_CUDA_PROBE = False
-        logger.warning("Whisper CUDA probe failed; scheduling ASR as CPU (%s)", e)
+    runtime = whisper_runtime_probe(settings)
+    _WHISPER_CUDA_PROBE = bool(runtime["ok"] and runtime["cuda_devices"] > 0)
+    if runtime["ok"]:
+        logger.info("Whisper CUDA probe in .venv-whisper: %s",
+                    _WHISPER_CUDA_PROBE)
+    else:
+        logger.warning("Whisper CUDA probe failed; scheduling ASR as CPU (%s)",
+                       runtime["error"])
     return _WHISPER_CUDA_PROBE
 
 

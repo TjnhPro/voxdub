@@ -24,7 +24,9 @@ from autodub_gui.env_store import (
 )
 from autodub_gui.pages import BasePage
 from autodub_gui.pages import settings_fields as spec
-from autodub_gui.pages.settings_panels import DiskUsagePanel, MaintenancePanel
+from autodub_gui.pages.settings_panels import (
+    DiskUsagePanel, MaintenancePanel, WhisperRuntimePanel,
+)
 from autodub_gui.ui.buttons import GhostButton, PrimaryButton
 from autodub_gui.ui.collapsible import CollapsibleSection
 from autodub_gui.ui.inputs import (
@@ -251,6 +253,9 @@ class SettingsPage(BasePage):
 
     def _extra_panels(self, tab: str) -> list[QWidget]:
         """Những phần không phải ô nhập đơn giản, dựng riêng cho từng thẻ."""
+        if tab == spec.TAB_PERF:
+            self.whisper_runtime = WhisperRuntimePanel(self._current_settings)
+            return [self.whisper_runtime]
         if tab == spec.TAB_ADVANCED:
             self.maintenance = MaintenancePanel(self._current_settings)
             self.disk_panel = DiskUsagePanel(self._current_settings)

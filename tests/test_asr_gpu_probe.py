@@ -23,7 +23,11 @@ def _clear_whisper_probe_cache():
 
 
 def _mock_probe(value: bool):
-    output = "1\n{'float16', 'int8_float16'}\n" if value else "0\nset()\n"
+    output = ('{"ctranslate2": "4.8.1", "cuda_devices": 1, '
+              '"cuda_compute": ["float16", "int8_float16"]}\n'
+              if value else
+              '{"ctranslate2": "4.8.1", "cuda_devices": 0, '
+              '"cuda_compute": []}\n')
     return mock.patch.object(
         transcriber.subprocess, "run",
         return_value=subprocess.CompletedProcess([], 0, stdout=output, stderr=""),

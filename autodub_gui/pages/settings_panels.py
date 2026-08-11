@@ -35,6 +35,77 @@ def _hint_label(text: str, color: str = tokens.TEXT_MUTED) -> QLabel:
     return label
 
 
+def _whisper_runtime_text(runtime: dict, settings) -> tuple[str, str]:
+    """Turn the live .venv-whisper probe into actionable Vietnamese copy."""
+    if not runtime.get("configured"):
+        return (
+            f"{STATUS_WARN} Whisper chưa sẵn sàng.\n"
+            "Nguyên nhân: chưa thấy cài đặt Whisper hoàn chỉnh hoặc smoke test.\n"
+            "Việc cần làm: chạy Cài đặt Whisper ASR rồi bấm Kiểm tra lại.",
+            tokens.WARNING,
+        )
+    if not runtime.get("ok"):
+        return (
+            f"{STATUS_WARN} Không kiểm tra được runtime Whisper.\n"
+            f"Nguyên nhân: {runtime.get('error') or 'không rõ'}.\n"
+            "Việc cần làm: kiểm tra .venv-whisper rồi chạy lại Cài đặt Whisper ASR.",
+            tokens.WARNING,
+        )
+
+    version = runtime.get("ctranslate2") or "không rõ phiên bản"
+    devices = int(runtime.get("cuda_devices", 0) or 0)
+    if devices:
+        model = settings.resolved_whisper_model(cuda_available=True)
+        compute = "float16" if "float16" in runtime.get("cuda_compute", []) else "tự chọn"
+        return (
+            f"{STATUS_OK} Whisper sẵn sàng\n"
+            f"CTranslate2 {version} · NVIDIA CUDA: {devices} GPU\n"
+            f"Mặc định dự đoán: {model} / CUDA / {compute}",
+            tokens.SUCCESS,
+        )
+    model = settings.resolved_whisper_model(cuda_available=False)
+    return (
+        f"{STATUS_WARN} Whisper chạy được nhưng CUDA chưa khả dụng.\n"
+        f"CTranslate2 {version} · NVIDIA CUDA: 0 GPU\n"
+        f"Mặc định dự đoán: {model} / CPU / int8\n"
+        "Việc cần làm: kiểm tra driver NVIDIA và runtime CUDA, rồi bấm Kiểm tra lại.",
+        tokens.WARNING,
+    )
+
+
+class WhisperRuntimePanel(CollapsibleSection):
+    """Live diagnostic that follows the actual .venv-whisper runtime."""
+
+    def __init__(self, settings_provider, parent: QWidget | None = None):
+        super().__init__("Chẩn đoán Whisper", expanded=True, parent=parent)
+        self._settings_provider = settings_provider
+        row = QHBoxLayout()
+        row.addStretch()
+        self.btn_refresh = GhostButton("Kiểm tra lại")
+        self.btn_refresh.clicked.connect(self.refresh)
+        row.addWidget(self.btn_refresh)
+        self.add_layout(row)
+        self.status = _hint_label("")
+        self.add_widget(self.status)
+        self.refresh()
+
+    def refresh(self) -> None:
+        from autodub.speech.transcriber import whisper_runtime_probe
+
+        try:
+            settings = self._settings_provider()
+            text, color = _whisper_runtime_text(whisper_runtime_probe(settings),
+                                                settings)
+        except Exception as e:  # noqa: BLE001 — diagnostics must not break settings
+            text = (f"{STATUS_WARN} Không kiểm tra được runtime Whisper.\n"
+                    f"Nguyên nhân: {e}.\n"
+                    "Việc cần làm: thử lại sau khi kiểm tra cài đặt Whisper.")
+            color = tokens.WARNING
+        self.status.setText(text)
+        self.status.setStyleSheet(
+            f"color: {color}; font-size: {tokens.FS_META}px; background: transparent;")
+
+
 class VoiceSettingsPanel(CollapsibleSection):
     """Chọn giọng mặc định cho dự án mới, và học thêm giọng từ ghi âm."""
 
