@@ -10,7 +10,7 @@ CLI:
         [--cuda-dll-dir path/to/torch/lib]
 
 stdout protocol (one JSON per line, everything else goes to stderr):
-    {"ready": true}
+    {"ready": true, "model": "large-v3", "device": "cuda", ...}
     {"seg": true, "id": 1, "text": "...", "start": 1.02, "end": 4.31,
      "words": [{"word": "...", "start": 1.02, "end": 1.30}]}
     {"done": true, "num_segments": 42, "language": "zh", "language_prob": 0.99}
@@ -26,6 +26,9 @@ import os
 import sys
 
 
+_CUDA_COMPUTE_TYPES = ("float16", "int8_float16", "int8")
+
+
 def _die(proto_out, msg: str) -> None:
     print(json.dumps({"error": msg}, ensure_ascii=False),
           file=proto_out, flush=True)
@@ -38,8 +41,37 @@ def _resolve_model(model_arg: str, cuda_ok: bool) -> str:
     return "large-v3" if cuda_ok else "medium"
 
 
+def _runtime_metadata() -> dict:
+    """Probe the CTranslate2 runtime that executes this worker.
+
+    CUDA probing is diagnostic only: a positive probe still has to be proven
+    by loading a model, and a broken probe must never prevent CPU fallback.
+    """
+    runtime = {
+        "python": sys.executable,
+        "ctranslate2": "",
+        "cuda_devices": 0,
+        "cuda_compute": [],
+        "device": "cpu",
+        "compute_type": "int8",
+        "model": "",
+        "fallback_reason": "",
+    }
+    try:
+        import ctranslate2
+
+        runtime["ctranslate2"] = getattr(ctranslate2, "__version__", "")
+        runtime["cuda_devices"] = int(ctranslate2.get_cuda_device_count())
+        runtime["cuda_compute"] = sorted(
+            ctranslate2.get_supported_compute_types("cuda"))
+    except Exception as e:
+        runtime["fallback_reason"] = f"CUDA probe failed: {e}"
+        print(runtime["fallback_reason"], file=sys.stderr, flush=True)
+    return runtime
+
+
 def _try_load_cuda_dlls(dll_dir: str) -> bool:
-    """Nạp cuBLAS/cuDNN từ torch lib dir — giống cách transcriber.py làm."""
+    """Optionally assist Windows DLL discovery; this is not a CUDA gate."""
     if not dll_dir or not os.path.isdir(dll_dir):
         return False
     import ctypes
@@ -54,6 +86,41 @@ def _try_load_cuda_dlls(dll_dir: str) -> bool:
     except OSError:
         pass
     return False
+
+
+def _load_whisper_model(whisper_model, model_arg: str, download_root: str | None,
+                        runtime: dict):
+    """Load CUDA when its own CTranslate2 runtime can do so, else CPU."""
+    cuda_model = _resolve_model(model_arg, cuda_ok=True)
+    cuda_errors = []
+    if runtime["cuda_devices"] > 0:
+        for compute in _CUDA_COMPUTE_TYPES:
+            try:
+                model = whisper_model(cuda_model, device="cuda",
+                                      compute_type=compute,
+                                      download_root=download_root)
+                runtime.update(device="cuda", compute_type=compute,
+                               model=cuda_model, fallback_reason="")
+                print(f"Whisper '{cuda_model}' on GPU (CUDA, {compute})",
+                      file=sys.stderr, flush=True)
+                return model
+            except Exception as e:
+                message = f"CUDA {compute} failed: {e}"
+                cuda_errors.append(message)
+                print(message, file=sys.stderr, flush=True)
+    elif not runtime["fallback_reason"]:
+        runtime["fallback_reason"] = "CUDA unavailable: CTranslate2 reports 0 devices"
+
+    model_name = _resolve_model(model_arg, cuda_ok=False)
+    if cuda_errors:
+        runtime["fallback_reason"] = (
+            "CUDA float16/int8_float16/int8 failed: "
+            + "; ".join(cuda_errors))
+    runtime.update(device="cpu", compute_type="int8", model=model_name)
+    model = whisper_model(model_name, device="cpu", compute_type="int8",
+                          download_root=download_root)
+    print(f"Whisper '{model_name}' on CPU", file=sys.stderr, flush=True)
+    return model
 
 
 def main() -> None:
@@ -74,51 +141,28 @@ def main() -> None:
                         help="Thư mục torch/lib chứa cublas64_*.dll (Windows)")
     args = parser.parse_args()
 
-    # --- Thử GPU ---
-    cuda_ok = False
+    # An optional DLL directory may help a Windows installation, but CTranslate2
+    # in this venv is the only authority for deciding whether CUDA is attempted.
     if os.name == "nt" and args.cuda_dll_dir:
-        cuda_ok = _try_load_cuda_dlls(args.cuda_dll_dir)
+        if not _try_load_cuda_dlls(args.cuda_dll_dir):
+            print("Optional CUDA DLL assist was unavailable", flush=True)
 
     try:
         from faster_whisper import WhisperModel
     except ImportError as e:
         _die(proto_out, f"faster-whisper chưa cài trong .venv-whisper: {e}")
 
-    model_name = _resolve_model(args.model, cuda_ok)
     download_root = args.model_dir if args.model_dir else None
+    runtime = _runtime_metadata()
 
     try:
-        if cuda_ok:
-            model = None
-            # float16 trước: nhanh nhất trên CUDA. int8 chỉ là lưới an toàn
-            # cho card thiếu VRAM.
-            for compute in ("float16", "int8_float16", "int8"):
-                try:
-                    model = WhisperModel(model_name, device="cuda",
-                                         compute_type=compute,
-                                         download_root=download_root)
-                    print(f"Whisper '{model_name}' trên GPU "
-                          f"(CUDA, {compute})", flush=True)
-                    break
-                except Exception as e:
-                    print(f"GPU {compute} thất bại ({e})", flush=True)
-            if model is None:
-                print("GPU không dùng được, chuyển sang CPU", flush=True)
-                cuda_ok = False
-                model_name = _resolve_model("auto", False)
-                model = WhisperModel(model_name, device="cpu",
-                                     compute_type="int8",
-                                     download_root=download_root)
-        else:
-            model = WhisperModel(model_name, device="cpu",
-                                 compute_type="int8",
-                                 download_root=download_root)
-            print(f"Whisper '{model_name}' trên CPU", flush=True)
+        model = _load_whisper_model(WhisperModel, args.model, download_root,
+                                    runtime)
     except Exception as e:
-        _die(proto_out, f"Không nạp được model Whisper '{model_name}': {e}")
+        _die(proto_out, f"Không nạp được model Whisper '{runtime['model'] or args.model}': {e}")
 
     # Model sẵn sàng
-    print(json.dumps({"ready": True}), file=proto_out, flush=True)
+    print(json.dumps({"ready": True, **runtime}), file=proto_out, flush=True)
 
     # Đọc request từ stdin
     try:

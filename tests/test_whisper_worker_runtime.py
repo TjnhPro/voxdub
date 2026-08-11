@@ -1,0 +1,68 @@
+"""Unit tests for the standalone faster-whisper worker runtime selector."""
+import importlib.util
+from pathlib import Path
+
+
+_WORKER_PATH = (Path(__file__).parents[1] / "autodub" / "speech"
+                / "asr_whisper_worker.py")
+_SPEC = importlib.util.spec_from_file_location("asr_whisper_worker", _WORKER_PATH)
+worker = importlib.util.module_from_spec(_SPEC)
+assert _SPEC.loader is not None
+_SPEC.loader.exec_module(worker)
+
+
+def _runtime(devices=1):
+    return {
+        "python": "worker-python", "ctranslate2": "4.8.1",
+        "cuda_devices": devices, "cuda_compute": ["float16", "int8"],
+        "device": "cpu", "compute_type": "int8", "model": "",
+        "fallback_reason": "",
+    }
+
+
+def test_model_resolver_keeps_explicit_model_and_adapts_auto():
+    assert worker._resolve_model("auto", True) == "large-v3"
+    assert worker._resolve_model("auto", False) == "medium"
+    assert worker._resolve_model("large-v3", True) == "large-v3"
+    assert worker._resolve_model("large-v3", False) == "large-v3"
+
+
+def test_cuda_falls_back_to_int8_float16_in_order():
+    calls = []
+
+    def fake_model(model, *, device, compute_type, download_root):
+        calls.append((model, device, compute_type, download_root))
+        if compute_type == "float16":
+            raise RuntimeError("not enough VRAM")
+        return object()
+
+    runtime = _runtime()
+    loaded = worker._load_whisper_model(fake_model, "auto", "models", runtime)
+
+    assert loaded is not None
+    assert calls == [
+        ("large-v3", "cuda", "float16", "models"),
+        ("large-v3", "cuda", "int8_float16", "models"),
+    ]
+    assert runtime["model"] == "large-v3"
+    assert runtime["device"] == "cuda"
+    assert runtime["compute_type"] == "int8_float16"
+
+
+def test_all_cuda_failures_use_cpu_and_keep_explicit_model():
+    calls = []
+
+    def fake_model(model, *, device, compute_type, download_root):
+        calls.append((model, device, compute_type))
+        if device == "cuda":
+            raise RuntimeError("CUDA load failure")
+        return object()
+
+    runtime = _runtime()
+    worker._load_whisper_model(fake_model, "large-v3", None, runtime)
+
+    assert [call[2] for call in calls] == ["float16", "int8_float16", "int8", "int8"]
+    assert calls[-1] == ("large-v3", "cpu", "int8")
+    assert runtime["device"] == "cpu"
+    assert runtime["compute_type"] == "int8"
+    assert "CUDA float16/int8_float16/int8 failed" in runtime["fallback_reason"]
