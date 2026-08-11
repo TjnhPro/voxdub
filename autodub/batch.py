@@ -439,10 +439,14 @@ def run_batch(
             # DemucsCache._ensure().
             from autodub.media.vocal_separator import DemucsCache
             demucs_cache = DemucsCache()
-            # Tương tự cho Whisper: gating (CPU luôn giữ, GPU cần đủ VRAM)
-            # nằm trong WhisperCache.get().
-            from autodub.speech.transcriber import WhisperCache
-            whisper_cache = WhisperCache()
+            # .venv-whisper worker is canonical in packaged/runtime use.
+            # Its process-per-job lifecycle must match a single run, so do
+            # not instantiate the legacy in-process WhisperCache there.
+            if not settings.whisper_venv_configured():
+                from autodub.speech.transcriber import WhisperCache
+                whisper_cache = WhisperCache()
+            else:
+                logger.info("Batch dùng Whisper worker .venv-whisper cho từng video")
         pipeline = DubPipeline(settings, synth_cache=synth_cache,
                                demucs_cache=demucs_cache,
                                whisper_cache=whisper_cache)

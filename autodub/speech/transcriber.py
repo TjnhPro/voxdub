@@ -249,18 +249,17 @@ def transcribe(audio_path: str, language: str, settings: Settings,
             except Exception as e:
                 logger.warning(f"Paraformer lỗi ({e}) — chuyển sang Whisper")
     if segments is None:
-        # Ưu tiên subprocess worker (venv riêng) để không cần bundle
-        # faster-whisper trong exe — cắt ~112 MB kích thước bản phân phối.
-        # Fallback về in-process khi venv chưa cài (dev) hoặc cache đang giữ.
-        if whisper_cache is None and settings.whisper_venv_configured():
-            try:
-                segments = _transcribe_whisper_subprocess(
-                    audio_path, language, settings)
-            except Exception as e:
-                logger.warning(
-                    f"Whisper subprocess lỗi ({e}) — thử in-process")
-                segments = None
-        if segments is None:
+        # A configured .venv-whisper is always canonical, including batch.
+        # Do not silently fall back to the main environment: packaged builds
+        # deliberately do not include faster-whisper there, and that old path
+        # uses the unrelated Torch/.venv-gpu runtime.
+        if settings.whisper_venv_configured():
+            if whisper_cache is not None:
+                logger.debug("Bỏ qua WhisperCache: dùng worker .venv-whisper chuẩn")
+            segments = _transcribe_whisper_subprocess(
+                audio_path, language, settings)
+        else:
+            # Development fallback only, when the dedicated runtime is absent.
             segments = _transcribe_whisper(audio_path, language, settings,
                                            whisper_cache)
 

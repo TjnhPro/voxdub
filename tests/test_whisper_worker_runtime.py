@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 from unittest import mock
 
+from autodub.config import Settings
 from autodub.speech import transcriber
 
 
@@ -106,3 +107,20 @@ def test_parent_logs_actual_runtime_and_prediction_mismatch():
     assert info.call_count == 1
     assert warning.call_count == 1
     assert "scheduler predicted CPU" in warning.call_args.args[0]
+
+
+def test_configured_whisper_uses_worker_even_when_a_cache_is_supplied():
+    settings = Settings.load()
+    settings.asr_engine = "whisper"
+    cache = mock.Mock()
+    raw_segments = [{"id": 1, "text": "hello", "start": 0.0, "end": 1.0,
+                     "duration": 1.0}]
+    with mock.patch.object(Settings, "whisper_venv_configured", return_value=True), \
+         mock.patch.object(transcriber, "_transcribe_whisper_subprocess",
+                           return_value=raw_segments) as worker_path, \
+         mock.patch.object(transcriber, "_transcribe_whisper") as inprocess_path:
+        result = transcriber.transcribe("audio.wav", "en", settings, cache)
+
+    assert result[0]["text"] == "hello"
+    worker_path.assert_called_once_with("audio.wav", "en", settings)
+    inprocess_path.assert_not_called()

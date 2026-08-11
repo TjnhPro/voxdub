@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from autodub import batch
 from autodub.batch import STATE_FILENAME, parse_lines, run_batch
 from autodub.config import Settings
 from autodub.pipeline import DubRequest
@@ -279,3 +280,27 @@ def test_observer_receives_events(env):
 
     assert events == [(0, 1, "https://a.com/1", "start"),
                       (0, 1, "https://a.com/1", "success")]
+
+
+def test_configured_whisper_does_not_create_legacy_batch_cache(env, monkeypatch):
+    settings, template, _ = env
+    created = []
+    pipeline_args = {}
+
+    class Cache:
+        def __init__(self):
+            created.append(self)
+
+    class ConstructedPipeline(FakePipeline):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            pipeline_args.update(kwargs)
+
+    monkeypatch.setattr(Settings, "whisper_venv_configured", lambda _self: True)
+    monkeypatch.setattr(batch, "DubPipeline", ConstructedPipeline)
+    monkeypatch.setattr("autodub.speech.transcriber.WhisperCache", Cache)
+
+    run_batch("https://a.com/1\nhttps://a.com/2", settings, template)
+
+    assert created == []
+    assert pipeline_args["whisper_cache"] is None
