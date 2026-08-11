@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 from unittest import mock
+import builtins
 
 from autodub.config import Settings
 from autodub.speech import transcriber
@@ -84,6 +85,28 @@ def test_forced_cpu_skips_cuda_and_keeps_auto_at_medium():
 
     assert calls == [("medium", "cpu", "int8")]
     assert runtime["fallback_reason"] == "CUDA disabled by request"
+
+
+def test_cuda_probe_exception_becomes_cpu_fallback_diagnostic(monkeypatch):
+    original_import = builtins.__import__
+
+    def failing_import(name, *args, **kwargs):
+        if name == "ctranslate2":
+            raise RuntimeError("broken CUDA probe")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", failing_import)
+    runtime = worker._runtime_metadata()
+    calls = []
+
+    def fake_model(model, *, device, compute_type, download_root):
+        calls.append((model, device, compute_type))
+        return object()
+
+    worker._load_whisper_model(fake_model, "auto", None, runtime)
+
+    assert calls == [("medium", "cpu", "int8")]
+    assert "CUDA probe failed: broken CUDA probe" in runtime["fallback_reason"]
 
 
 def test_ready_runtime_protocol_contains_diagnostics():
