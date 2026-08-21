@@ -41,7 +41,12 @@ class SynthCache:
         synth = self._cache.get(name)
         if synth is None:
             synth = get_synthesizer(target, settings, name)
-            self._cache[name] = synth
+            # A CUDA VieNeu worker must be released after this video: retaining
+            # it in a batch cache can starve the following Demucs job of VRAM.
+            if getattr(synth, "batch_synthesis_enabled", False):
+                setattr(synth, "_cache_transient", True)
+            else:
+                self._cache[name] = synth
         return synth
 
     def close(self) -> None:

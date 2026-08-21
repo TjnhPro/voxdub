@@ -170,7 +170,9 @@ class DubPipeline:
                 fut.add_done_callback(
                     lambda f: f.cancelled() or f.exception())
             synth = self._active_synth
-            if (self._synth_cache is None and synth is not None
+            if ((self._synth_cache is None
+                 or getattr(synth, "_cache_transient", False))
+                    and synth is not None
                     and hasattr(synth, "close")):
                 try:
                     synth.close()
@@ -491,7 +493,9 @@ class DubPipeline:
                 # Don't hold TTS resources while waiting for a manual
                 # translation (cache-owned synths stay alive — the batch
                 # owner closes them).
-                if (self._synth_cache is None and tts_synth is not None
+                if ((self._synth_cache is None
+                     or getattr(tts_synth, "_cache_transient", False))
+                        and tts_synth is not None
                         and hasattr(tts_synth, "close")):
                     tts_synth.close()
                 return DubResult(status="translate_pending", work_dir=work_dir)
@@ -524,9 +528,10 @@ class DubPipeline:
         self._ensure_render_mode(work_dir, seg_dir)
         tts_results = self._synthesize_segments(target, req.voice, segments,
                                                 seg_dir, synth=tts_synth)
-        # Free the TTS workers' VRAM before the NVENC video encode — unless a
-        # batch cache owns them (the next video reuses the warm pool).
-        if (self._synth_cache is None and tts_synth is not None
+        # Free CUDA TTS before NVENC. A batch cache owns CPU pools only.
+        if ((self._synth_cache is None
+             or getattr(tts_synth, "_cache_transient", False))
+                and tts_synth is not None
                 and hasattr(tts_synth, "close")):
             tts_synth.close()
 
@@ -1520,13 +1525,25 @@ class DubPipeline:
             min(self.settings.parallel_workers,
                 self.settings.vieneu_max_workers)))
 
+        def _cached_result(seg: dict) -> dict | None:
+            """Return a resume result only for a readable, non-empty WAV."""
+            seg_path = seg_wav_path(seg_dir, seg["id"])
+            if not os.path.exists(seg_path) or os.path.getsize(seg_path) <= 0:
+                return None
+            duration = wav_duration_s(seg_path)
+            if duration is None or duration <= 0:
+                return None
+            return {
+                "path": seg_path,
+                "actual_duration": round(duration, 3),
+                "speed_adjusted": False,
+                "rate_applied": "cached",
+            }
+
         # Đếm trước phần việc thật: câu đã có clip từ lần chạy trước thì
         # không phải đọc lại. Người dùng cần thấy "còn phải đọc bao nhiêu",
         # không phải tổng số câu — nhất là khi chạy tiếp một dự án cũ.
-        cached_n = sum(
-            1 for seg in segments
-            if os.path.exists(seg_wav_path(seg_dir, seg["id"]))
-            and os.path.getsize(seg_wav_path(seg_dir, seg["id"])) > 0)
+        cached_n = sum(1 for seg in segments if _cached_result(seg) is not None)
         seg_voices = {str(s.get("voice", "")).strip()
                       for s in segments if str(s.get("voice", "")).strip()}
         n_voices = len({run_voice} | {
@@ -1546,16 +1563,10 @@ class DubPipeline:
 
         def _one(seg: dict) -> dict:
             rep.check_cancelled()
+            cached = _cached_result(seg)
+            if cached is not None:
+                return cached
             seg_path = seg_wav_path(seg_dir, seg["id"])
-            if os.path.exists(seg_path) and os.path.getsize(seg_path) > 0:
-                # Chỉ cần thời lượng: đọc header WAV, đừng nạp cả sóng âm —
-                # resume video nghìn câu nhanh hơn hàng chục lần.
-                return {
-                    "path": seg_path,
-                    "actual_duration": round(wav_duration_s(seg_path) or 0.0, 3),
-                    "speed_adjusted": False,
-                    "rate_applied": "cached",
-                }
             return _synth_for(seg).synthesize(
                 text=seg[text_field],
                 output_path=seg_path,
@@ -1564,39 +1575,77 @@ class DubPipeline:
                 target_duration=None,
             ).to_dict()
 
+        def _record(index: int, result: dict) -> None:
+            nonlocal done_count
+            results[index] = result
+            with count_lock:
+                done_count += 1
+                n = done_count
+            rep.emit("tts", "progress", current=n, total=total)
+            if n % log_every == 0 or n == total or result["speed_adjusted"]:
+                logger.info(
+                    f"  Segment {segments[index]['id']}: "
+                    f"{result['actual_duration']:.1f}s "
+                    f"(target: {segments[index]['duration']:.1f}s, "
+                    f"rate: {result['rate_applied']}) [{n}/{total}]"
+                )
+
         try:
-            with ThreadPoolExecutor(max_workers=n_threads) as pool:
-                # Longest texts first: a 15 s segment picked up last would
-                # leave the other workers idle at the tail of the run. Cached
-                # segments cost nothing, so ordering by text length is fine.
-                order = sorted(range(total),
-                               key=lambda i: len(str(segments[i].get(text_field, ""))),
-                               reverse=True)
-                futures = {pool.submit(_one, segments[i]): i for i in order}
-                try:
-                    for fut in as_completed(futures):
-                        i = futures[fut]
-                        result = fut.result()  # re-raises errors / cancellation
-                        results[i] = result
-                        with count_lock:
-                            done_count += 1
-                            n = done_count
-                        rep.emit("tts", "progress", current=n, total=total)
-                        if (n % log_every == 0 or n == total
-                                or result["speed_adjusted"]):
-                            logger.info(
-                                f"  Segment {segments[i]['id']}: "
-                                f"{result['actual_duration']:.1f}s "
-                                f"(target: {segments[i]['duration']:.1f}s, "
-                                f"rate: {result['rate_applied']}) [{n}/{total}]"
-                            )
-                except BaseException:
-                    # Unstarted tasks never run; in-flight renders (a few
-                    # seconds each) finish as the pool context exits, then we
-                    # re-raise.
-                    for f in futures:
-                        f.cancel()
-                    raise
+            batch_fn = getattr(synth, "synthesize_batch", None)
+            if getattr(synth, "batch_synthesis_enabled", False) and batch_fn:
+                # One CUDA model can change VieNeu's preset voice per request,
+                # so batch every uncached offline voice without opening a
+                # second model. CapCut remains its existing individual/API path.
+                from autodub.speech.tts.base import TTSBatchItem
+
+                pending_by_voice: dict[str, list[tuple[int, dict]]] = {}
+                individual: list[int] = []
+                for index, segment in enumerate(segments):
+                    cached = _cached_result(segment)
+                    if cached is not None:
+                        _record(index, cached)
+                        continue
+                    name = voice_catalog.resolve(
+                        self.settings, str(segment.get("voice", "")).strip() or run_voice)
+                    if voice_catalog.is_capcut_voice(name):
+                        individual.append(index)
+                    else:
+                        pending_by_voice.setdefault(name, []).append((index, segment))
+
+                for name, pending in pending_by_voice.items():
+                    step = max(1, int(getattr(synth, "batch_size", 1)))
+                    for first in range(0, len(pending), step):
+                        rep.check_cancelled()
+                        chunk = pending[first:first + step]
+                        batch_items = [TTSBatchItem(
+                            text=str(segment[text_field]),
+                            output_path=seg_wav_path(seg_dir, segment["id"]),
+                        ) for _, segment in chunk]
+                        batch_results = batch_fn(batch_items, voice_name=name)
+                        if len(batch_results) != len(chunk):
+                            raise RuntimeError("VieNeu batch trả về sai số lượng clip")
+                        for (index, _segment), result in zip(chunk, batch_results):
+                            _record(index, result.to_dict())
+
+                # Network voices cannot use VieNeu's local batch request.
+                for index in individual:
+                    _record(index, _one(segments[index]))
+            else:
+                with ThreadPoolExecutor(max_workers=n_threads) as pool:
+                    # Longest texts first: a 15 s segment picked up last would
+                    # leave the other workers idle at the tail of the run.
+                    order = sorted(range(total),
+                                   key=lambda i: len(str(segments[i].get(text_field, ""))),
+                                   reverse=True)
+                    futures = {pool.submit(_one, segments[i]): i for i in order}
+                    try:
+                        for fut in as_completed(futures):
+                            i = futures[fut]
+                            _record(i, fut.result())
+                    except BaseException:
+                        for f in futures:
+                            f.cancel()
+                        raise
         finally:
             # Release worker subprocesses even on error/cancel — a leaked
             # pool pins GBs of VRAM in a long-lived GUI process.
@@ -1607,7 +1656,8 @@ class DubPipeline:
                     except Exception as e:
                         logger.warning(
                             f"Không đóng được synth giọng phụ: {e}")
-            if (created_here and self._synth_cache is None
+            if (created_here and (self._synth_cache is None
+                                  or getattr(synth, "_cache_transient", False))
                     and hasattr(synth, "close")):
                 try:
                     synth.close()
