@@ -11,12 +11,12 @@ from __future__ import annotations
 from autodub.config import ConfigError, Settings
 from autodub.languages import TargetLang
 from autodub.speech.tts import voices as voice_catalog
-from autodub.speech.tts.base import Synthesizer, TTSResult
+from autodub.speech.tts.base import Synthesizer, TTSBatchItem, TTSResult
 from autodub.utils import setup_logging
 
 logger = setup_logging("autodub.tts")
 
-__all__ = ["Synthesizer", "TTSResult", "get_synthesizer", "SynthCache",
+__all__ = ["Synthesizer", "TTSBatchItem", "TTSResult", "get_synthesizer", "SynthCache",
            "NOT_INSTALLED_HINT"]
 
 NOT_INSTALLED_HINT = (

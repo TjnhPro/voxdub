@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from autodub.config import Settings
+from autodub.speech.tts import TTSBatchItem as PublicTTSBatchItem
 from autodub.speech.tts.base import TTSBatchItem, TTSResult
 from autodub.speech.tts import vieneu_runtime as runtime
 from autodub.speech.tts import vieneu_vi
@@ -17,6 +18,10 @@ def _gpu_synth(tmp_path, monkeypatch):
                  vieneu_model_dir=str(tmp_path / "models")),
         "Giọng chính", num_workers=4,
     )
+
+
+def test_batch_item_is_available_from_the_public_tts_package():
+    assert PublicTTSBatchItem is TTSBatchItem
 
 
 def test_gpu_batch_uses_one_worker_and_returns_results_in_input_order(tmp_path, monkeypatch):
