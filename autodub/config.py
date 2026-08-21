@@ -142,13 +142,15 @@ class Settings:
 
     # --- Giọng đọc tiếng Việt (VieNeu — bộ giọng DUY NHẤT) -----------------
     # Chạy trong venv riêng (.venv-vieneu) qua tiến trình con — cài một lần
-    # bằng scripts/setup_vieneu.py. Chạy CPU/ONNX nên không tốn VRAM và không
-    # tranh card đồ họa với Whisper/Demucs.
+    # bằng scripts/setup_vieneu.py. ``auto`` thử CUDA từ venv riêng rồi quay
+    # về ONNX; process GUI không bao giờ tự import Torch.
     vieneu_venv_python: str = ""   # mặc định: <app>/.venv-vieneu/Scripts/python.exe
     vieneu_model_dir: str = ""     # mặc định: <app>/models/vieneu
     #: Tên giọng mặc định cho dự án mới (xem autodub.speech.tts.voices).
     vieneu_voice: str = ""
     vieneu_style: str = "tu_nhien"   # "tu_nhien" | "tin_tuc" | "doc_truyen"
+    vieneu_backend: str = "auto"     # "auto" | "cpu" | "gpu"
+    vieneu_gpu_batch_size: int = 32
     # Số tiến trình con chạy song song (~1.5 GB RAM mỗi cái). Chạy trên CPU
     # nên tăng số luồng là nhanh lên gần như tuyến tính, tới khi hết nhân.
     vieneu_max_workers: int = 3
@@ -345,6 +347,10 @@ class Settings:
             vieneu_style=_one_of(env("VIENEU_STYLE", "tu_nhien"),
                                  ("tu_nhien", "tin_tuc", "doc_truyen"),
                                  "tu_nhien"),
+            vieneu_backend=_one_of(env("VIENEU_BACKEND", "auto"),
+                                   ("auto", "cpu", "gpu"), "auto"),
+            vieneu_gpu_batch_size=max(1, min(64, env_int(
+                "VIENEU_GPU_BATCH_SIZE", "32"))),
             # Người dùng đặt tay thì tôn trọng; chưa đặt thì tự tính theo
             # RAM trống + số nhân (xem _auto_vieneu_workers).
             vieneu_max_workers=max(1, min(8, env_int(

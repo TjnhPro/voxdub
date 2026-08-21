@@ -91,6 +91,12 @@ _KARAOKE_EFFECTS = [
     ("Không hiệu ứng", "none"),
 ]
 
+_VIENEU_BACKENDS = [
+    ("Tự động — ưu tiên GPU, lỗi thì dùng CPU", "auto"),
+    ("CPU — ONNX, ít phụ thuộc nhất", "cpu"),
+    ("NVIDIA GPU — CUDA bắt buộc", "gpu"),
+]
+
 
 # Toàn bộ các mục, xếp theo thẻ rồi theo nhóm.
 FIELDS: tuple[Field, ...] = (
@@ -220,8 +226,16 @@ FIELDS: tuple[Field, ...] = (
           "rõ mình cần gì.", minimum=0, maximum=32, step=1, decimals=0),
     Field("VIENEU_MAX_WORKERS", NUMBER, "Số giọng chạy cùng lúc",
           TAB_PERF, "Hiệu năng", "0",
-          "Đặt 0 để tự chọn. Mỗi luồng tốn khoảng 1,5 GB bộ nhớ.",
+          "Đặt 0 để tự chọn. Chỉ dùng khi VieNeu chạy CPU/ONNX; mỗi worker "
+          "tốn khoảng 1,5 GB bộ nhớ.",
           minimum=0, maximum=8, step=1, decimals=0),
+    Field("VIENEU_BACKEND", COMBO, "Bộ xử lý VieNeu", TAB_PERF,
+          "Hiệu năng", "auto",
+          "Tự động dùng NVIDIA GPU khi môi trường VieNeu sẵn sàng và sẽ quay "
+          "về CPU nếu GPU lỗi.", options=_VIENEU_BACKENDS),
+    Field("VIENEU_GPU_BATCH_SIZE", NUMBER, "Kích thước lô GPU", TAB_PERF,
+          "Hiệu năng", "32", "Số câu VieNeu tối đa gộp trong một lượt CUDA.",
+          minimum=1, maximum=64, step=1, decimals=0),
     Field("HQ_BACKGROUND", CHECK, "Giữ nhạc nền chất lượng cao",
           TAB_PERF, "Hiệu năng", "true",
           "Tắt đi thì chạy nhanh hơn nhưng nhạc nền kém hơn một chút."),
