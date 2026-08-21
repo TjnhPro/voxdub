@@ -130,6 +130,11 @@ if /i "!DOTTS!"=="k" (
 )
 
 echo.
+echo  VieNeu mac dinh dung CPU/ONNX de tuong thich nhieu may.
+echo  Co NVIDIA GPU? Sau khi cai xong, tuy chon CUDA bang lenh:
+echo    %PY% scripts\setup_vieneu.py --gpu
+
+echo.
 echo ============================================================
 echo   CAI DAT XONG
 echo ============================================================

@@ -59,7 +59,7 @@ def test_forced_gpu_unavailable_propagates_before_any_worker_is_created(tmp_path
         vieneu_vi.VieNeuSynthesizer(_settings(tmp_path, "gpu"), "Phạm Tuyên")
 
 
-def test_auto_gpu_fallback_replaces_one_worker_with_cpu_pool(tmp_path, monkeypatch):
+def test_auto_gpu_fallback_replaces_one_worker_with_cpu_pool(tmp_path, monkeypatch, caplog):
     decision = runtime.VieNeuBackendDecision("auto", "pytorch", "cuda", "ready")
     monkeypatch.setattr(vieneu_vi, "resolve_vieneu_backend", lambda _settings: decision)
 
@@ -74,6 +74,7 @@ def test_auto_gpu_fallback_replaces_one_worker_with_cpu_pool(tmp_path, monkeypat
     assert synth.recommended_threads == 2
     assert len(synth._workers) == 2
     assert closed == [True]
+    assert "chuyển sang CPU/ONNX" in caplog.text
     synth.close()
 
 

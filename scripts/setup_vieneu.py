@@ -178,7 +178,7 @@ def main() -> None:
     parser.add_argument("--gpu", action="store_true",
                         help="cài và kiểm tra PyTorch CUDA tùy chọn")
     args = parser.parse_args()
-    log("Cài đặt VieNeu-TTS — giọng đọc tiếng Việt chạy CPU")
+    log("Cài đặt VieNeu-TTS — mặc định chạy CPU/ONNX")
     log("Model: pnnbao-ump/VieNeu-TTS-v3-Turbo (kiểm tra license trên "
         "HuggingFace trước khi dùng thương mại)")
     step_venv()
@@ -194,6 +194,9 @@ def main() -> None:
                 + str(gpu.get("error", "không rõ lỗi")))
         log(f"GPU smoke test PASS ({gpu.get('device', '')})")
     log("XONG — mở app, giọng đọc VieNeu được dùng tự động (14 giọng nam/nữ).")
+    if not args.gpu:
+        log("Có NVIDIA GPU tương thích? Cài CUDA tùy chọn bằng: "
+            "py scripts/setup_vieneu.py --gpu")
 
 
 if __name__ == "__main__":
