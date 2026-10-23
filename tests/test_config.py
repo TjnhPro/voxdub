@@ -199,6 +199,25 @@ def test_vieneu_workers_env_wins_over_governor(monkeypatch):
     assert Settings.load().vieneu_max_workers == 8
 
 
+def test_vieneu_backend_defaults_validates_and_clamps_gpu_batch(monkeypatch):
+    """Typos must remain safe while GPU batching has a bounded upper limit."""
+    monkeypatch.setattr("autodub.config.load_dotenv", lambda *a, **kw: None)
+    monkeypatch.delenv("VIENEU_BACKEND", raising=False)
+    monkeypatch.delenv("VIENEU_GPU_BATCH_SIZE", raising=False)
+    assert Settings.load().vieneu_backend == "auto"
+    assert Settings.load().vieneu_gpu_batch_size == 32
+
+    monkeypatch.setenv("VIENEU_BACKEND", "GPU")
+    monkeypatch.setenv("VIENEU_GPU_BATCH_SIZE", "999")
+    assert Settings.load().vieneu_backend == "gpu"
+    assert Settings.load().vieneu_gpu_batch_size == 64
+
+    monkeypatch.setenv("VIENEU_BACKEND", "cuda-fast")
+    monkeypatch.setenv("VIENEU_GPU_BATCH_SIZE", "0")
+    assert Settings.load().vieneu_backend == "auto"
+    assert Settings.load().vieneu_gpu_batch_size == 1
+
+
 def test_vieneu_workers_adaptive_by_ram(monkeypatch):
     import autodub.config as config
     monkeypatch.setattr("autodub.config.load_dotenv", lambda *a, **kw: None)

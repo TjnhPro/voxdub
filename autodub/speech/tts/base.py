@@ -16,6 +16,13 @@ class TTSResult:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class TTSBatchItem:
+    """One ordered synthesis request for engines that support batching."""
+    text: str
+    output_path: str
+
+
 def write_silence(output_path: str, duration_s: float = 0.05,
                   sample_rate: int = 24000) -> TTSResult:
     """Write a short silent WAV — the safe render for an empty text line.

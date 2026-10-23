@@ -94,6 +94,29 @@ py -m autodub_gui                # mở app
 
 </details>
 
+### Tăng tốc VieNeu bằng NVIDIA GPU (không bắt buộc)
+
+VieNeu mặc định chạy **CPU/ONNX**, nên máy không có GPU vẫn dùng được. Nếu
+máy có NVIDIA GPU và muốn tạo nhiều câu nhanh hơn, sau khi cài đặt CPU thành
+công chạy thêm:
+
+```bash
+py scripts/setup_vieneu.py --gpu
+```
+
+App để `VIENEU_BACKEND=auto` mặc định: chỉ dùng CUDA khi bài kiểm tra trong
+`.venv-vieneu` đạt, và sẽ chuyển cả lượt tạo giọng về CPU nếu CUDA lỗi. Có thể
+chọn trong **Cài đặt → Hiệu suất** hoặc sửa `.env`:
+
+```ini
+VIENEU_BACKEND=auto       # auto | cpu | gpu
+VIENEU_GPU_BATCH_SIZE=32  # 1–64, giảm xuống nếu GPU ít VRAM
+```
+
+`gpu` là chế độ bắt buộc CUDA và báo lỗi rõ nếu thiếu runtime; `cpu` luôn
+dùng ONNX. Khi cần chẩn đoán lại CUDA, chạy lại lệnh `setup_vieneu.py --gpu`;
+lệnh này không làm hỏng bản cài CPU đang hoạt động.
+
 ---
 
 ## 2. Chạy video đầu tiên
@@ -259,7 +282,9 @@ Cần GPU NVIDIA để Whisper và Demucs chạy nhanh hơn? App tự phát hi�
 Whisper và Demucs phải tải model về (vài GB, **một lần duy nhất**). Từ lần thứ hai trở đi nhanh hơn hẳn.
 
 **Máy không có card đồ hoạ có chạy được không?**
-Được hết. Whisper chạy CPU tốt (chọn model `medium`), giọng đọc VieNeu vốn được thiết kế cho CPU (~1 giây/câu). Có GPU thì tự nhanh hơn.
+Được hết. Whisper chạy CPU tốt (chọn model `medium`), VieNeu mặc định dùng
+CPU/ONNX (~1 giây/câu). NVIDIA GPU chỉ là tùy chọn; cài `setup_vieneu.py --gpu`
+thì chế độ `auto` mới tận dụng CUDA để gộp câu nhanh hơn.
 
 **Lỗi `No such filter: subtitles` khi ghi phụ đề vào hình?**
 ffmpeg của bạn thiếu libass. Cài lại bản **full** từ gyan.dev, hoặc tạm chuyển phụ đề sang chế độ **rời**.
@@ -321,7 +346,7 @@ tests/                   # 584 test
 
 ### Nguyên tắc thiết kế
 
-- **Mỗi thành phần nặng một virtualenv riêng** — `.venv-vieneu` (ONNX, không torch), `.venv-whisper`, `.venv-asr`. Môi trường chính nhẹ, không xung đột phiên bản.
+- **Mỗi thành phần nặng một virtualenv riêng** — `.venv-vieneu` (ONNX mặc định, CUDA/Torch tùy chọn), `.venv-whisper`, `.venv-asr`. Môi trường chính nhẹ, không xung đột phiên bản.
 - **Cache theo file, không theo bộ nhớ** — mọi bước ghi kết quả ra đĩa, nên chạy tiếp sau khi tắt máy là chuyện bình thường.
 - **Máy chủ là tuỳ chọn** — `saas_client.is_configured()` là chốt duy nhất; không cấu hình thì mọi thứ tự rẽ sang chế độ chạy thuần trên máy.
 - **`tokens.py` là nơi duy nhất có mã màu** — không hardcode màu ở chỗ khác.

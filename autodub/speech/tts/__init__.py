@@ -11,12 +11,12 @@ from __future__ import annotations
 from autodub.config import ConfigError, Settings
 from autodub.languages import TargetLang
 from autodub.speech.tts import voices as voice_catalog
-from autodub.speech.tts.base import Synthesizer, TTSResult
+from autodub.speech.tts.base import Synthesizer, TTSBatchItem, TTSResult
 from autodub.utils import setup_logging
 
 logger = setup_logging("autodub.tts")
 
-__all__ = ["Synthesizer", "TTSResult", "get_synthesizer", "SynthCache",
+__all__ = ["Synthesizer", "TTSBatchItem", "TTSResult", "get_synthesizer", "SynthCache",
            "NOT_INSTALLED_HINT"]
 
 NOT_INSTALLED_HINT = (
@@ -41,7 +41,12 @@ class SynthCache:
         synth = self._cache.get(name)
         if synth is None:
             synth = get_synthesizer(target, settings, name)
-            self._cache[name] = synth
+            # A CUDA VieNeu worker must be released after this video: retaining
+            # it in a batch cache can starve the following Demucs job of VRAM.
+            if getattr(synth, "batch_synthesis_enabled", False):
+                setattr(synth, "_cache_transient", True)
+            else:
+                self._cache[name] = synth
         return synth
 
     def close(self) -> None:
@@ -85,6 +90,9 @@ def get_synthesizer(
 
     workers = num_workers or min(settings.parallel_workers,
                                  settings.vieneu_max_workers)
-    logger.info(f"Dùng giọng VieNeu «{voice_name}» ({workers} luồng, CPU)")
-    return VieNeuSynthesizer(settings, voice_name=voice_name,
-                             num_workers=workers)
+    synth = VieNeuSynthesizer(settings, voice_name=voice_name,
+                              num_workers=workers)
+    logger.info(f"Dùng giọng VieNeu «{voice_name}» "
+                f"({settings.vieneu_backend} → {synth.active_backend}, "
+                f"{synth.recommended_threads} luồng)")
+    return synth

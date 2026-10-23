@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 
 def load_custom_voices(tts, path: str) -> int:
@@ -261,6 +262,82 @@ def enroll_batch(tts, args, proto_out) -> None:
                      ensure_ascii=False), file=proto_out, flush=True)
 
 
+def _create_tts(backend: str, device: str, batch_size: int):
+    """Create VieNeu with an explicit runtime contract."""
+    from vieneu import Vieneu
+    return Vieneu(backend=backend, device=device, max_batch_size=batch_size)
+
+
+def _trim_edges(audio, sample_rate: int, threshold: float = 1e-3,
+                keep_s: float = 0.05):
+    """Cut VieNeu's output padding while retaining a natural short pad."""
+    import numpy as np
+    audio = np.asarray(audio).reshape(-1)
+    mask = np.abs(audio) > threshold
+    if not mask.any():
+        return audio
+    keep = int(keep_s * sample_rate)
+    start = max(0, int(np.argmax(mask)) - keep)
+    end = min(len(audio), len(audio) - int(np.argmax(mask[::-1])) + keep)
+    return audio[start:end]
+
+
+def _write_wav_atomic(path: str, audio, sample_rate: int) -> None:
+    """Publish a complete WAV only after the encoder successfully finishes."""
+    import soundfile as sf
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".vieneu-", suffix=".wav", dir=directory)
+    os.close(fd)
+    try:
+        sf.write(tmp_path, audio, sample_rate)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def _error_kind(error: Exception) -> str:
+    message = str(error).lower()
+    cuda_tokens = ("cuda out of memory", "cublas", "cudnn",
+                   "device-side assert", "cuda error")
+    return "cuda_runtime" if any(token in message for token in cuda_tokens) else "request_error"
+
+
+def handle_request(tts, req: dict, *, default_voice: str, style: str,
+                   max_batch_size: int, write_wav=_write_wav_atomic) -> dict:
+    """Render one legacy request or an ordered batch over the JSON protocol."""
+    try:
+        voice = str(req.get("voice") or default_voice)
+        if req.get("op", "single") == "batch":
+            items = req.get("items")
+            if not isinstance(items, list) or not items:
+                raise ValueError("batch request cần items không rỗng")
+            texts = [str(item["text"]) for item in items]
+            batch_size = max(1, min(max_batch_size,
+                                    int(req.get("batch_size", max_batch_size))))
+            audios = tts.infer_batch(texts, voice=voice, style=style,
+                                     silence_p=0.0, batch_size=batch_size)
+            if len(audios) != len(items):
+                raise RuntimeError("infer_batch trả về sai số lượng audio")
+            durations = []
+            for item, audio in zip(items, audios):
+                audio = _trim_edges(audio, tts.sample_rate)
+                write_wav(item["out"], audio, tts.sample_rate)
+                durations.append(round(len(audio) / tts.sample_rate, 3))
+            return {"ok": True, "durations": durations}
+
+        audio = tts.infer(str(req["text"]), voice=voice, style=style,
+                          silence_p=0.0)
+        audio = _trim_edges(audio, tts.sample_rate)
+        write_wav(req["out"], audio, tts.sample_rate)
+        return {"ok": True,
+                "duration": round(len(audio) / tts.sample_rate, 3)}
+    except Exception as e:
+        return {"ok": False, "kind": _error_kind(e),
+                "error": f"{type(e).__name__}: {e}"}
+
+
 def main() -> None:
     # Vietnamese text over Windows pipes — force UTF-8 on the protocol streams.
     sys.stdin.reconfigure(encoding="utf-8")
@@ -284,6 +361,12 @@ def main() -> None:
                         help="ONNX intra-op threads (0 = library default). "
                              "Set to cores//num_workers when several workers "
                              "share the CPU.")
+    parser.add_argument("--backend", choices=("onnx", "pytorch"), default="onnx",
+                        help="VieNeu backend selected by the parent process")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+                        help="runtime device selected by the parent process")
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="maximum GPU batch size (1-64)")
     parser.add_argument("--custom-voices", default="",
                         help="JSON file with user-enrolled voices "
                              "(models/vieneu/custom_voices.json)")
@@ -308,6 +391,7 @@ def main() -> None:
     parser.add_argument("--enroll-overwrite", action="store_true",
                         help="học lại cả những giọng đã có trong tệp")
     args = parser.parse_args()
+    args.batch_size = max(1, min(64, args.batch_size))
 
     enrolling = bool(args.enroll or args.enroll_batch)
     if args.enroll and (not args.enroll_name or not args.custom_voices):
@@ -334,14 +418,15 @@ def main() -> None:
         os.environ["ORT_INTRA_OP_NUM_THREADS"] = str(args.intra_threads)
 
     try:
-        from vieneu import Vieneu
-        tts = Vieneu(backend="onnx")
         if args.enroll_batch:
+            tts = _create_tts("onnx", "cpu", 1)
             enroll_batch(tts, args, proto_out)
             return
         if args.enroll:
+            tts = _create_tts("onnx", "cpu", 1)
             enroll_voice(tts, args, proto_out)
             return
+        tts = _create_tts(args.backend, args.device, args.batch_size)
         n_custom = load_custom_voices(tts, args.custom_voices)
         if n_custom:
             print(f"[vieneu-worker] nạp {n_custom} giọng tùy chỉnh",
@@ -362,27 +447,11 @@ def main() -> None:
               file=proto_out, flush=True)
         return
 
-    print(json.dumps({"ready": True, "backend": "onnx", "voice": args.voice}),
+    print(json.dumps({"ready": True,
+                      "backend": str(getattr(tts, "backend", args.backend)),
+                      "device": args.device, "voice": args.voice,
+                      "batch_size": args.batch_size}),
           file=proto_out, flush=True)
-
-    import numpy as np
-    import soundfile as sf
-
-    def trim_edges(audio, threshold=1e-3, keep_s=0.05):
-        """Cut leading/trailing silence, keeping a small natural pad.
-
-        VieNeu pads its output with silence — dub segments must be tight or
-        every line runs long and gets tempo-compressed to fit the timeline.
-        """
-        # np.argmax trên mask 2-D trả flat index → cắt sai trục âm thầm.
-        audio = np.asarray(audio).reshape(-1)
-        mask = np.abs(audio) > threshold
-        if not mask.any():
-            return audio
-        keep = int(keep_s * tts.sample_rate)
-        start = max(0, int(np.argmax(mask)) - keep)
-        end = min(len(audio), len(audio) - int(np.argmax(mask[::-1])) + keep)
-        return audio[start:end]
 
     for line in sys.stdin:
         line = line.strip()
@@ -390,15 +459,13 @@ def main() -> None:
             continue
         try:
             req = json.loads(line)
-            audio = tts.infer(req["text"], voice=args.voice, style=args.style,
-                              silence_p=0.0)
-            audio = trim_edges(audio)
-            sf.write(req["out"], audio, tts.sample_rate)
-            print(json.dumps({"ok": True,
-                              "duration": round(len(audio) / tts.sample_rate, 3)}),
-                  file=proto_out, flush=True)
+            response = handle_request(tts, req, default_voice=args.voice,
+                                      style=args.style,
+                                      max_batch_size=args.batch_size)
+            print(json.dumps(response), file=proto_out, flush=True)
         except Exception as e:  # report and keep serving
-            print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}),
+            print(json.dumps({"ok": False, "kind": "request_error",
+                              "error": f"{type(e).__name__}: {e}"}),
                   file=proto_out, flush=True)
 
 
